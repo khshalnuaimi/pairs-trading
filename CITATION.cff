@@ -1,0 +1,68 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "pairs-trading: classic statistical pairs-trading methods in Python"
+abstract: >-
+  A from-scratch Python implementation of classic statistical pairs-trading
+  methods: distance-based selection via the sum of squared deviations (SSD),
+  Engle-Granger cointegration selection, a z-score (2-sigma) trading-signal
+  state machine, and a formation/trading backtest engine on public S&P 500 data.
+type: software
+authors:
+  - family-names: Alnuaimi
+    given-names: Khaled
+    alias: khshalnuaimi
+version: 0.1.0
+date-released: "2026-06-27"
+license: MIT
+repository-code: "https://github.com/khshalnuaimi/pairs-trading"
+keywords:
+  - pairs trading
+  - statistical arbitrage
+  - cointegration
+  - mean reversion
+  - quantitative finance
+references:
+  - type: article
+    title: "Does Simple Pairs Trading Still Work?"
+    authors:
+      - family-names: Do
+        given-names: Binh
+      - family-names: Faff
+        given-names: Robert
+    journal: "Financial Analysts Journal"
+    volume: 66
+    issue: 4
+    start: 83
+    end: 95
+    year: 2010
+    doi: "10.2469/faj.v66.n4.1"
+  - type: article
+    title: "Pairs Trading: Performance of a Relative-Value Arbitrage Rule"
+    authors:
+      - family-names: Gatev
+        given-names: Evan
+      - family-names: Goetzmann
+        given-names: "William N."
+      - family-names: Rouwenhorst
+        given-names: "K. Geert"
+    journal: "The Review of Financial Studies"
+    volume: 19
+    issue: 3
+    start: 797
+    end: 827
+    year: 2006
+    doi: "10.1093/rfs/hhj020"
+  - type: article
+    title: "Co-Integration and Error Correction: Representation, Estimation, and Testing"
+    authors:
+      - family-names: Engle
+        given-names: "Robert F."
+      - family-names: Granger
+        given-names: "C. W. J."
+    journal: "Econometrica"
+    volume: 55
+    issue: 2
+    start: 251
+    end: 276
+    year: 1987
+    doi: "10.2307/1913236"

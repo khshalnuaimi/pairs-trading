@@ -1,0 +1,101 @@
+[project]
+name = "pairs-trading"
+version = "0.1.0"
+description = "An implementation of classic statistical pairs-trading methods: distance (SSD) and Engle-Granger cointegration, with a formation/trading backtest engine."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Khaled Alnuaimi" }]
+keywords = [
+    "pairs-trading",
+    "statistical-arbitrage",
+    "cointegration",
+    "quantitative-finance",
+    "mean-reversion",
+    "backtest",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    # scipy is not imported directly; statsmodels pulls in the version it needs.
+    "statsmodels>=0.14",
+]
+
+[project.urls]
+Homepage = "https://github.com/khshalnuaimi/pairs-trading"
+Repository = "https://github.com/khshalnuaimi/pairs-trading"
+
+[project.optional-dependencies]
+examples = [
+    "matplotlib>=3.8",
+    "yfinance>=0.2.40",
+    "pyarrow>=15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pandas-stubs>=2.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pairs_trading"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "examples"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "D",   # pydocstyle
+    "NPY", # numpy-specific rules
+]
+ignore = [
+    "D105",  # missing docstring in magic method
+    "D107",  # missing docstring in __init__
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D100", "D101", "D102", "D103", "D104"]
+"examples/*" = ["D100", "D103"]
+
+[tool.mypy]
+files = ["src/pairs_trading"]
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["statsmodels.*", "scipy.*", "yfinance.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,147 @@
+import numpy as np
+import pandas as pd
+
+import pairs_trading.data as data
+from pairs_trading.data import CLEAN_SCHEMA, _clean_panel, _ffill_interior, cache_path
+
+
+def _index(n: int) -> pd.DatetimeIndex:
+    return pd.date_range("2020-01-01", periods=n, freq="B")
+
+
+def test_cache_key_includes_min_coverage():
+    # A different cleaning parameter must be a different cache entry, so a panel
+    # cleaned at one coverage threshold is never silently reused for another.
+    tickers = ("A", "B", "C")
+    p_95 = cache_path(tickers, "2020-01-01", "2021-01-01", min_coverage=0.95)
+    p_80 = cache_path(tickers, "2020-01-01", "2021-01-01", min_coverage=0.80)
+    assert p_95 != p_80
+    # Same parameters are deterministic (still content-addressed).
+    p_95_again = cache_path(tickers, "2020-01-01", "2021-01-01", min_coverage=0.95)
+    assert p_95 == p_95_again
+
+
+def test_cache_key_includes_clean_schema(monkeypatch):
+    # The cleaning-schema version is folded into the cache key, so bumping it
+    # invalidates every previously cached panel (a panel cleaned under an older
+    # policy maps to a different key and is re-cleaned, never silently reused).
+    tickers = ("A", "B", "C")
+    p_v3 = cache_path(tickers, "2020-01-01", "2021-01-01")
+    monkeypatch.setattr(data, "CLEAN_SCHEMA", "v_other")
+    p_other = cache_path(tickers, "2020-01-01", "2021-01-01")
+    assert p_v3 != p_other
+    # The shipped schema token is the current one.
+    assert CLEAN_SCHEMA == "v3"
+
+
+def test_clean_panel_never_backfills_leading_nans():
+    # Asset B is a "late IPO": its first four days are missing. The rectangular
+    # convenience filter must NOT inject any pre-IPO price; instead the panel
+    # starts on B's first real date. No value of B may appear before that date.
+    n = 10
+    a = np.arange(100.0, 110.0)
+    b = np.array([np.nan, np.nan, np.nan, np.nan, 200.0, 201.0, 202.0, 203.0, 204.0, 205.0])
+    raw = pd.DataFrame({"A": a, "B": b}, index=_index(n))
+
+    panel = _clean_panel(raw, min_coverage=0.5, coverage_filter=True)
+
+    # Both tickers retained, panel trimmed to B's first valid date.
+    assert list(panel.columns) == ["A", "B"]
+    assert panel.index[0] == raw.index[4]
+    # No fabricated history: the panel has no NaNs and B never shows a pre-start
+    # (back-filled) price. B's true history starts at 200.0.
+    assert panel.notna().all().all()
+    assert panel["B"].min() >= 200.0
+    # The pre-IPO dates are gone entirely (not back-filled into the panel).
+    assert (panel.index >= raw.index[4]).all()
+
+
+def test_clean_panel_forward_fills_interior_gaps_only():
+    # An interior gap is forward-filled (carries the last *past* price), which
+    # uses no future information.
+    n = 10
+    a = np.arange(100.0, 110.0)
+    c = np.array([10.0, 11.0, np.nan, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0])
+    raw = pd.DataFrame({"A": a, "C": c}, index=_index(n))
+
+    panel = _clean_panel(raw, min_coverage=0.5, coverage_filter=True)
+
+    # The gap at index 2 is filled with the prior observation (11.0), never the
+    # future one (13.0) -- no look-ahead.
+    assert panel["C"].iloc[2] == 11.0
+    assert panel.notna().all().all()
+
+
+def test_clean_panel_drops_low_coverage_ticker():
+    # A ticker below min_coverage is dropped outright.
+    n = 10
+    a = np.arange(100.0, 110.0)
+    sparse = np.array([np.nan] * 8 + [50.0, 51.0])  # 20% coverage
+    raw = pd.DataFrame({"A": a, "SPARSE": sparse}, index=_index(n))
+
+    panel = _clean_panel(raw, min_coverage=0.95, coverage_filter=True)
+
+    assert list(panel.columns) == ["A"]
+    assert panel.notna().all().all()
+
+
+def test_ffill_interior_fills_only_interior_gaps():
+    # Leading (pre-IPO) and trailing (post-delisting) gaps are NEVER filled;
+    # only interior gaps (between two real prints) carry the last price forward.
+    n = 8
+    lead = np.array([np.nan, np.nan, 3.0, np.nan, 5.0, 6.0, 7.0, 8.0])  # gap @3
+    trail = np.array([1.0, 2.0, 3.0, np.nan, 5.0, np.nan, np.nan, np.nan])  # gap @3
+    raw = pd.DataFrame({"LEAD": lead, "TRAIL": trail}, index=_index(n))
+
+    out = _ffill_interior(raw)
+
+    # Leading NaNs preserved (no future price flows backwards into pre-IPO dates).
+    assert out["LEAD"].iloc[:2].isna().all()
+    # Interior gap filled from the PAST observation (3.0), never the future (5.0).
+    assert out["LEAD"].iloc[3] == 3.0
+    assert out["TRAIL"].iloc[3] == 3.0
+    # Trailing NaNs preserved: a delisted name's last price (5.0 @ idx4) is NOT
+    # carried forward into its dead tail.
+    assert out["TRAIL"].iloc[4] == 5.0
+    assert out["TRAIL"].iloc[5:].isna().all()
+    # Interior fill never invents a value the input did not bracket on both sides.
+    assert out.equals(out.where(raw.notna()[::-1].cummax()[::-1]))
+
+
+def test_clean_panel_never_forward_fills_trailing_delisting_gap():
+    # A delisted ticker (real prices then a NaN tail) must not have its last
+    # price carried forward. In the rectangular convenience path it is dropped
+    # for not spanning the whole window — never resurrected with a stale price.
+    n = 10
+    a = np.arange(100.0, 110.0)
+    # DEAD trades for the first 6 days then delists (trailing NaN tail).
+    dead = np.array([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, np.nan, np.nan, np.nan, np.nan])
+    raw = pd.DataFrame({"A": a, "DEAD": dead}, index=_index(n))
+
+    # coverage_filter=True (opt-in exploration convenience): rectangular panel,
+    # DEAD dropped.
+    panel = _clean_panel(raw, min_coverage=0.5, coverage_filter=True)
+    assert list(panel.columns) == ["A"]
+    assert panel.notna().all().all()
+
+    # coverage_filter=False (backtest hygiene): DEAD is KEPT but its tail stays
+    # NaN -- the stale last price (15.0) is never carried forward.
+    hygiene = _clean_panel(raw, min_coverage=0.5, coverage_filter=False)
+    assert list(hygiene.columns) == ["A", "DEAD"]
+    assert hygiene["DEAD"].iloc[:6].notna().all()
+    assert hygiene["DEAD"].iloc[6:].isna().all()
+    # 15.0 (the last real print) never appears in the dead tail.
+    assert not (hygiene["DEAD"].iloc[6:] == 15.0).any()
+
+
+def test_clean_panel_no_coverage_filter_keeps_all_columns():
+    # With coverage_filter=False the leak-free hygiene path applies NO
+    # forward-looking coverage filter: even a sparse column is retained (the
+    # backtest, not this function, decides the universe -- from formation only).
+    n = 10
+    a = np.arange(100.0, 110.0)
+    sparse = np.array([np.nan] * 8 + [50.0, 51.0])  # 20% coverage
+    raw = pd.DataFrame({"A": a, "SPARSE": sparse}, index=_index(n))
+
+    panel = _clean_panel(raw, min_coverage=0.95, coverage_filter=False)
+    assert list(panel.columns) == ["A", "SPARSE"]

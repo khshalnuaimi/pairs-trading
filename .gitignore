@@ -1,0 +1,33 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Distribution / build
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Cached market data (regenerated from yfinance; never committed)
+data/
+
+# Example run artifacts (figures are reproduced by the examples)
+examples/outputs/
+
+# OS / editor cruft
+.DS_Store
+.idea/
+.vscode/
+
+# Keep these tracked despite broad patterns above:
+!docs/assets/
+!uv.lock
