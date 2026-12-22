@@ -2,6 +2,7 @@
 
 An implementation of classic statistical pairs-trading methods: distance-based selection (sum of squared deviations) and Engle-Granger cointegration, with a z-score trading rule and a formation/trading backtest engine, built from scratch on free public S&P 500 data.
 
+[![Tests](https://github.com/khshalnuaimi/pairs-trading/actions/workflows/tests.yml/badge.svg)](https://github.com/khshalnuaimi/pairs-trading/actions/workflows/tests.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Build from source](https://img.shields.io/badge/build-from%20source-informational)
