@@ -39,7 +39,7 @@ spread = P1 - (alpha + beta * P2)
 
 If the test rejects the unit-root null (p-value below a chosen threshold), the residual spread is stationary and the pair is selected. Both orderings of each pair are tested because OLS is not symmetric, and the ordering with the stronger stationarity evidence is kept.
 
-One subtlety matters for correctness. A plain ADF test on the OLS residuals uses the *wrong* critical values: the residuals come from a regression that itself estimated the cointegrating vector, which shifts the null distribution. The selection decision therefore uses `statsmodels.tsa.stattools.coint`, the augmented Engle-Granger test with the correct MacKinnon p-values, while the reported hedge ratio and intercept still come from the explicit `OLS` fit so the traded spread matches the quantity tested. (Using the proper EG critical values is stricter than a naive residual-ADF screen, so it selects fewer — but more defensible — pairs.)
+One subtlety matters for correctness. A plain ADF test on the OLS residuals uses the *wrong* critical values: the residuals come from a regression that itself estimated the cointegrating vector, which shifts the null distribution. The selection decision therefore uses `statsmodels.tsa.stattools.coint`, the augmented Engle-Granger test with the correct MacKinnon p-values, while the reported hedge ratio and intercept still come from the explicit `OLS` fit so the traded spread matches the quantity tested. (Using the proper EG critical values is stricter than a naive residual-ADF screen, so it selects fewer pairs. It does not correct for testing many pairs at once; see the caveat under [The study](#the-study-examples02_studypy).)
 
 ### Trading signal: the 2-sigma rule
 
@@ -160,6 +160,13 @@ rows, 2017-01-03 to 2022-12-30). Distance always takes its 10 tightest pairs;
 cointegration selects every pair below the 0.05 Engle-Granger threshold (42, 28,
 and 63 pairs across the three windows — the proper EG critical values are
 stricter than a naive residual-ADF screen, so fewer pairs qualify).
+
+**These pair counts are within the range that chance alone produces.** Each window tests all 465 pairs
+at the 0.05 level, in both orderings, with no multiple-testing correction. As a
+check, the same selector was run on 31 independent simulated random walks (252
+days, 1.5% daily volatility), where no pair is truly cointegrated: six runs
+selected 67, 36, 25, 50, 19 and 110 pairs. Passing the threshold is therefore a
+screening rule here, not evidence that a pair is cointegrated.
 
 Per-window out-of-sample Sharpe:
 
