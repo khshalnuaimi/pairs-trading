@@ -1,6 +1,6 @@
 """End-to-end test of the PUBLIC, documented workflow.
 
-The README and both example scripts drive the library through one path::
+The README and the first two example scripts drive the library through one path::
 
     prices = load_prices(...).prices
     pairs  = select_pairs_distance(prices, formation=...)   # or engle_granger_pairs
@@ -141,8 +141,8 @@ def test_public_path_default_loader_is_leak_free_end_to_end(monkeypatch, tmp_pat
 
     # (d-pre) The default loader keeps the future-delisted name: it is NOT dropped
     # merely for being absent in the future (trading) portion. SPARSE, ineligible
-    # only on FORMATION grounds, is also still present in the panel here — it is
-    # the BACKTEST, from formation coverage, that will exclude it, not the loader.
+    # only on FORMATION grounds, is also still present in the panel here — the
+    # selector and the backtest exclude it from formation coverage, not the loader.
     assert "DEAD" in prices.columns
     assert "SPARSE" in prices.columns
     # DEAD's dead tail is preserved as NaN (never forward-filled into live quotes).
@@ -151,17 +151,17 @@ def test_public_path_default_loader_is_leak_free_end_to_end(monkeypatch, tmp_pat
 
     # Selection runs on the documented input. Distance selection scores on the
     # formation slice only, so DEAD (eligible at formation) can be picked despite
-    # dying later, while SPARSE (no formation observation, hence no usable
-    # normalisation base) is dropped before scoring.
+    # dying later, while SPARSE (no formation observation, so below the coverage
+    # rule) is dropped before scoring.
     pairs = select_pairs_distance(prices, n_top=5, formation=n_form)
     selectable = {p.asset1 for p in pairs} | {p.asset2 for p in pairs}
 
     # (a) DEAD is eligible from formation — it appears among selectable names.
     assert "DEAD" in selectable
     # (c) SPARSE, absent during formation, is excluded from the selectable
-    #     universe: it has no formation observation, so the distance selector has
-    #     no positive base to normalise it on and drops it before scoring. The
-    #     backtest's formation-coverage universe rule would exclude it too.
+    #     universe: it has no formation observation, so the distance selector's
+    #     coverage rule drops it before scoring. The backtest applies the same
+    #     rule and would exclude it too.
     assert "SPARSE" not in selectable
 
     result = run_backtest(prices, pairs, formation=n_form, trading=n_trade)

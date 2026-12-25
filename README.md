@@ -100,15 +100,15 @@ for p in result.pairs:
 
 Swap `select_pairs_distance` for `engle_granger_pairs(prices, pvalue_threshold=0.05, formation=252)` to trade cointegration-selected pairs instead.
 
-### No look-ahead by construction
+### How look-ahead is avoided
 
-The workflow above is leak-free *by default*, end to end:
+By default, the workflow above avoids look-ahead, with one exception described below:
 
 - **`load_prices` applies leak-free hygiene only.** Interior gaps are forward-filled (using only past prices); leading NaNs (pre-IPO) are never back-filled and trailing NaNs (post-delisting) are never carried forward. It applies **no** coverage filter, so the returned panel may be ragged — a late starter keeps its leading NaNs, a delisted name keeps its trailing NaNs. It is **safe to feed straight into selection and the backtest**.
-- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` look at `prices.iloc[:formation]`, so no future price influences which pairs are chosen. `select_pairs_distance` also skips tickers observed on fewer than 95% of the formation days, applying the same rule as `run_backtest`. `engle_granger_pairs` does not apply this rule. It can select a pair with a short formation history that `run_backtest` then drops.
-- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). Future availability never decides the universe — a name absent during formation is excluded, and a name that is formation-eligible but delists mid-trade keeps its real prices to its last print and contributes **zero** P&L thereafter (its dead tail is NaN, never a stale carried-forward quote).
+- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` use only `prices.iloc[:formation]`. Both also skip tickers with prices on fewer than 95% of formation days (`min_coverage`), using the same rule and default as `run_backtest`. Gaps filled by `load_prices` count as prices.
+- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). It does not look at trading-window prices to decide this — a name absent during formation is excluded, and a name that is formation-eligible but delists mid-trade keeps its real prices to its last print and contributes **zero** P&L thereafter (its dead tail is NaN, never a stale carried-forward quote).
 
-Because of this, following the documented `load_prices(...).prices` → `select_*` → `run_backtest` path **cannot** introduce future-availability (survivorship) look-ahead.
+**The exception:** `load_prices` fills a gap only if the ticker trades again later. If a gap extends past the end of the formation window, whether `load_prices` fills the gap on formation days therefore depends on whether the ticker later resumes trading. This can change the ticker's scores and whether it meets the 95% rule.
 
 `load_prices(..., coverage_filter=True)` is available as an **exploration-only** convenience that returns a dense rectangular panel (dropping names below `min_coverage` over the *whole* requested window and trimming to a common window). That coverage is measured over formation **and** trading, so it uses future availability to choose the universe — **do not** pass its output into `run_backtest`. The default (`coverage_filter=False`) exists precisely so the safe path is the easy one.
 

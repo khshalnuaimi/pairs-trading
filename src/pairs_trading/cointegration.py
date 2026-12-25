@@ -180,12 +180,15 @@ def engle_granger_pairs(
     prices: pd.DataFrame,
     pvalue_threshold: float = 0.05,
     formation: int | None = None,
+    min_coverage: float = 0.95,
 ) -> list[CointResult]:
     """Select cointegrated pairs by the Engle-Granger two-step test.
 
-    Every unordered pair of columns is tested over the formation window. Pairs
-    whose preferred-ordering ADF p-value is below ``pvalue_threshold`` are
-    returned, sorted from most to least significant.
+    Tickers below ``min_coverage`` are dropped first, because the test is
+    unreliable with few observations. Every unordered pair of the remaining
+    columns is tested over the formation window. Pairs whose preferred-ordering
+    ADF p-value is below ``pvalue_threshold`` are returned, sorted from most to
+    least significant.
 
     Parameters
     ----------
@@ -196,6 +199,11 @@ def engle_granger_pairs(
         Maximum ADF p-value for a pair to count as cointegrated.
     formation : int or None, default None
         Length of the formation window in rows. ``None`` uses the whole panel.
+    min_coverage : float, default 0.95
+        Minimum fraction of non-missing formation-window observations for a
+        ticker to be tested, the same rule and default as
+        :func:`~pairs_trading.backtest.run_backtest`. Pass the same
+        ``formation`` and ``min_coverage`` to both functions.
 
     Returns
     -------
@@ -205,12 +213,19 @@ def engle_granger_pairs(
     Raises
     ------
     ValueError
-        If fewer than two tickers are available.
+        If ``prices`` has fewer than two columns, or no ticker reaches
+        ``min_coverage``. If only one does, the list is empty.
     """
     if prices.shape[1] < 2:
         raise ValueError("Need at least two tickers to form a pair.")
 
     window = prices.iloc[:formation] if formation is not None else prices
+    window = window.loc[:, window.notna().mean(axis=0) >= min_coverage]
+    if window.empty:
+        raise ValueError(
+            f"No ticker reaches min_coverage={min_coverage} in the "
+            f"{len(window)}-row formation window."
+        )
     cols = list(window.columns)
 
     results: list[CointResult] = []

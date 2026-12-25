@@ -163,7 +163,8 @@ def select_pairs_distance(
     min_coverage : float, default 0.95
         Minimum fraction of non-missing formation-window observations for a
         ticker to be scored, the same rule and default as
-        :func:`~pairs_trading.backtest.run_backtest`.
+        :func:`~pairs_trading.backtest.run_backtest`. Pass the same
+        ``formation`` and ``min_coverage`` to both functions.
 
     Returns
     -------
