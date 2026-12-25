@@ -105,7 +105,7 @@ Swap `select_pairs_distance` for `engle_granger_pairs(prices, pvalue_threshold=0
 The workflow above is leak-free *by default*, end to end:
 
 - **`load_prices` applies leak-free hygiene only.** Interior gaps are forward-filled (using only past prices); leading NaNs (pre-IPO) are never back-filled and trailing NaNs (post-delisting) are never carried forward. It applies **no** coverage filter, so the returned panel may be ragged — a late starter keeps its leading NaNs, a delisted name keeps its trailing NaNs. It is **safe to feed straight into selection and the backtest**.
-- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` look at `prices.iloc[:formation]`, so no future price influences which pairs are chosen.
+- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` look at `prices.iloc[:formation]`, so no future price influences which pairs are chosen. `select_pairs_distance` also skips tickers observed on fewer than 95% of the formation days, applying the same rule as `run_backtest`. `engle_granger_pairs` does not apply this rule. It can select a pair with a short formation history that `run_backtest` then drops.
 - **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). Future availability never decides the universe — a name absent during formation is excluded, and a name that is formation-eligible but delists mid-trade keeps its real prices to its last print and contributes **zero** P&L thereafter (its dead tail is NaN, never a stale carried-forward quote).
 
 Because of this, following the documented `load_prices(...).prices` → `select_*` → `run_backtest` path **cannot** introduce future-availability (survivorship) look-ahead.
@@ -114,13 +114,13 @@ Because of this, following the documented `load_prices(...).prices` → `select_
 
 ## The study
 
-`examples/02_study.py` runs a head-to-head comparison of the two selection families on a fixed, sector-diversified sample of liquid S&P 500 names. It walks several non-overlapping 12-month formation / 6-month trading windows, selects pairs by distance and by cointegration on each formation window, trades both out of sample, and reports per-window and concatenated performance. `examples/01_quickstart.py` is a smaller single-window walkthrough that prints metrics and saves the spread/z-score and equity-curve figures below. All data comes from Yahoo Finance via `yfinance` and is cached locally under `data/`.
+`examples/02_study.py` runs a head-to-head comparison of the two selection families on a fixed, sector-diversified sample of liquid S&P 500 names. It walks several non-overlapping 12-month formation / 6-month trading windows, selects pairs by distance and by cointegration on each formation window, trades both out of sample, and reports per-window and concatenated performance. `examples/01_quickstart.py` is a smaller single-window walkthrough that prints metrics and saves the spread/z-score and equity-curve figures below. `examples/03_chance_check.py` runs the cointegration selector on simulated random walks and needs no price data. All market data comes from Yahoo Finance via `yfinance` and is cached locally under `data/`.
 
 ## Results
 
-The figures and numbers below are produced by running the examples on real
-Yahoo Finance data — no values are hand-edited. Markets move, so re-running on a
-later date will shift the exact figures, but the qualitative picture is stable.
+The figures and numbers below are produced by running the examples on real Yahoo
+Finance data — no values are hand-edited. Markets move, so rerunning the
+analysis at a later date will change the exact figures.
 
 ### Quickstart (`examples/01_quickstart.py`)
 
@@ -140,11 +140,11 @@ portfolio returned:
 | Sharpe ratio          |  1.98   |
 | max drawdown          | -0.80%  |
 
-The spread / z-score panel below is for the top pair, `CL/T`. It is a useful
-honest example: the spread blows out past +2σ early in the trading window and
-largely *stays* rich (z runs from about −1.6 up to +3.7 and sits above the entry
-band for most of the window) rather than snapping straight back, so tightness in
-the formation window did not guarantee clean mean reversion out of sample. The
+The panel below shows the spread and z-score for the top pair, `CL/T`. The
+z-score ranges from about −1.6 to +3.7. The spread first crosses +2σ in February
+and returns to its formation mean in April. It widens again in late April and
+remains above the mean at the end of the window. Tightness in the formation
+window therefore did not guarantee clean mean reversion out of sample. The
 headline single-window Sharpe of 1.98 is flattering precisely because it is one
 short, favourable window — the multi-window study below gives the more realistic
 picture.
@@ -162,12 +162,13 @@ cointegration selects every pair below the 0.05 Engle-Granger threshold (42, 28,
 and 63 pairs across the three windows — the proper EG critical values are
 stricter than a naive residual-ADF screen, so fewer pairs qualify).
 
-**These pair counts are within the range that chance alone produces.** Each window tests all 465 pairs
-at the 0.05 level, in both orderings, with no multiple-testing correction. As a
-check, the same selector was run on 31 independent simulated random walks (252
-days, 1.5% daily volatility), where no pair is truly cointegrated: six runs
-selected 67, 36, 25, 50, 19 and 110 pairs. Passing the threshold is therefore a
-screening rule here, not evidence that a pair is cointegrated.
+**These pair counts are within the range that chance alone produces.** Each
+window tests all 465 pairs at the 0.05 level, in both orderings, with no
+multiple-testing correction. As a check, the same selector was run on 31
+independent simulated random walks (252 days, 1.5% daily volatility), where no
+pair is truly cointegrated. Six runs selected 67, 36, 25, 50, 19 and 110 pairs
+(`examples/03_chance_check.py`, seeds 1 to 6). Passing the threshold is
+therefore a screening rule here, not evidence that a pair is cointegrated.
 
 Per-window out-of-sample Sharpe:
 
@@ -189,26 +190,31 @@ trading days each):
 | max drawdown          | -3.38%   | -4.28%        |
 
 On this small universe and sample period the cointegration book is the stronger
-of the two: it wins all three windows and earns a positive concatenated
-Sharpe (1.05) against distance's negative result (−0.23). It does so at
-meaningfully higher volatility (6.6% vs 2.4% annualised) — the usual trade,
-because the cointegrating-hedge book takes larger, β- and price-level-scaled
-positions than the near-dollar-neutral distance book. None of this survives
-contact with reality: it is a frictionless toy study (no transaction costs,
-financing, or slippage, equal weighting, a tiny fixed universe, and a single
-historical window), so the gap is illustrative rather than evidence that one
-family beats the other in general. It is exactly why the flattering single-window
-quickstart Sharpe should not be taken at face value.
+of the two: it wins all three windows and earns a positive concatenated Sharpe
+(1.05) against distance's negative result (−0.23). As read from the figure
+below, about 7 percentage points of its return come from a jump over one or two
+trading days early in window 1. The result therefore rests largely on one
+episode, whose cause was not examined here. The book also has meaningfully
+higher volatility (6.6% vs 2.4% annualised). Both books carry one unit of gross
+exposure per pair. The cointegration book is not dollar-neutral, so it can carry
+net market exposure. The cause of the higher volatility was not measured here.
+None of this survives contact with reality: it is a frictionless toy study (no
+transaction costs, financing, or slippage, equal weighting, a tiny fixed
+universe, and a single historical window), so the gap is illustrative rather
+than evidence that one family beats the other in general. It is exactly why the
+flattering single-window quickstart Sharpe should not be taken at face value.
 
 ![Distance vs cointegration concatenated out-of-sample equity](docs/assets/study_equity_comparison.png)
 
 ![Out-of-sample Sharpe by window, distance vs cointegration](docs/assets/study_sharpe_by_window.png)
 
-Run them yourself (numbers will differ as new data arrives):
+Run them yourself (the first two will differ as new data arrives, while the
+third uses fixed seeds):
 
 ```bash
 uv run python examples/01_quickstart.py
 uv run python examples/02_study.py
+uv run python examples/03_chance_check.py
 ```
 
 ## References
@@ -223,7 +229,7 @@ If you use this code, please cite it via the metadata in [`CITATION.cff`](CITATI
 
 ## License
 
-Released under the MIT License. See [`LICENSE`](LICENSE).
+Released under the MIT License. See [`LICENSE`](LICENSE). Prices come from Yahoo Finance through yfinance and are not included in this repository. The MIT License covers only the code. Use of the data is subject to Yahoo's terms. yfinance is not affiliated with Yahoo.
 
 ---
 

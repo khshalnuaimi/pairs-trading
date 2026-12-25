@@ -134,3 +134,30 @@ def test_zero_base_column_is_dropped_not_scored_zero():
     assert {"G1", "G2"} <= set(ssd.columns)
     pairs = distance.select_pairs_distance(panel, n_top=5)
     assert all("ZERO" not in (p.asset1, p.asset2) for p in pairs)
+
+
+def test_short_history_ticker_is_not_selected():
+    # IPO has only 5 formation observations, so its SSD sums over 5 dates and
+    # would come out smaller than that of the fully observed pairs.
+    rng = np.random.default_rng(0)
+    walks = 100 * np.exp(np.cumsum(rng.normal(0, 0.015, (378, 6)), axis=0))
+    panel = _panel_from_series(**dict(zip(["A", "B", "C", "D", "E", "IPO"], walks.T)))
+    panel.iloc[:247, 5] = np.nan
+    pairs = distance.select_pairs_distance(panel, n_top=5, formation=252)
+    assert len(pairs) == 5
+    assert all("IPO" not in (p.asset1, p.asset2) for p in pairs)
+
+
+def test_default_coverage_rule_keeps_fully_covered_panel_unchanged():
+    # With no missing prices, the selection is exactly the ranking of the full
+    # SSD matrix.
+    rng = np.random.default_rng(1)
+    walks = 100 * np.exp(np.cumsum(rng.normal(0, 0.015, (252, 6)), axis=0))
+    panel = _panel_from_series(**dict(zip("ABCDEF", walks.T)))
+    ssd = distance.ssd_matrix(panel)
+    cols = list(ssd.columns)
+    expected = sorted(
+        (float(ssd.loc[a, b]), a, b) for i, a in enumerate(cols) for b in cols[i + 1 :]
+    )
+    pairs = distance.select_pairs_distance(panel, n_top=100)
+    assert [(p.score, p.asset1, p.asset2) for p in pairs] == expected

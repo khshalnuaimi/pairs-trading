@@ -139,12 +139,14 @@ def select_pairs_distance(
     n_top: int = 20,
     formation: int | None = None,
     min_overlap: int = 2,
+    min_coverage: float = 0.95,
 ) -> list[PairScore]:
     """Select the ``n_top`` pairs with the smallest formation-window SSD.
 
     Pairs with too little joint history (SSD ``+inf``; see :func:`ssd_matrix`)
     are excluded, so a non-overlapping or all-missing pair can never rank as the
-    tightest.
+    tightest. The SSD is a sum over shared dates, so a ticker with a short history
+    would also score low; tickers below ``min_coverage`` are dropped first.
 
     Parameters
     ----------
@@ -158,6 +160,10 @@ def select_pairs_distance(
     min_overlap : int, default 2
         Minimum jointly-observed dates a pair must share to be eligible, passed
         through to :func:`ssd_matrix`.
+    min_coverage : float, default 0.95
+        Minimum fraction of non-missing formation-window observations for a
+        ticker to be scored, the same rule and default as
+        :func:`~pairs_trading.backtest.run_backtest`.
 
     Returns
     -------
@@ -169,7 +175,8 @@ def select_pairs_distance(
     Raises
     ------
     ValueError
-        If fewer than two tickers are available or ``n_top`` is not positive.
+        If fewer than two tickers are available, ``n_top`` is not positive, or no
+        ticker reaches ``min_coverage``.
     """
     if prices.shape[1] < 2:
         raise ValueError("Need at least two tickers to form a pair.")
@@ -177,6 +184,7 @@ def select_pairs_distance(
         raise ValueError("n_top must be a positive integer.")
 
     window = prices.iloc[:formation] if formation is not None else prices
+    window = window.loc[:, window.notna().mean(axis=0) >= min_coverage]
     ssd = ssd_matrix(window, min_overlap=min_overlap)
     cols = [str(c) for c in ssd.columns]
     ssd_values = ssd.to_numpy(dtype=float)

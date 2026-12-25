@@ -69,13 +69,6 @@ __all__ = [
 # changing the missing-data policy invalidates every previously cached panel:
 # a panel written under an older cleaning rule maps to a different key and is
 # re-cleaned from source rather than silently reused.
-#   v1 — coverage filter over the FULL panel + plain ``ffill`` (filled trailing
-#        gaps, carrying a delisted name's last price forward); superseded.
-#   v2 — interior-only forward-fill (no leading back-fill, no trailing
-#        forward-fill); the FULL-span coverage filter was still the load_prices
-#        DEFAULT, so the documented load->select->backtest path silently dropped
-#        names absent in the future (trading) window — a survivorship leak;
-#        superseded.
 #   v3 — leak-free hygiene is the DEFAULT (interior-only fill, drop all-NaN rows,
 #        NO full-span coverage filter); the rectangular full-span coverage filter
 #        is opt-in (coverage_filter=True) and exploration-only, so the default

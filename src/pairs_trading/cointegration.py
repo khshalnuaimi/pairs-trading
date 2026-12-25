@@ -60,9 +60,8 @@ class CointResult:
     adf_pvalue : float
         MacKinnon p-value from the augmented Engle-Granger cointegration test
         (:func:`statsmodels.tsa.stattools.coint`) on the two legs. Smaller means
-        stronger evidence of cointegration. Named ``adf_pvalue`` for backward
-        compatibility; it carries the correct EG critical values, not naive ADF
-        ones.
+        stronger evidence of cointegration. Despite the name ``adf_pvalue``, it
+        carries the correct EG critical values, not naive ADF ones.
     adf_stat : float
         Engle-Granger test statistic for the pair.
     method : str
