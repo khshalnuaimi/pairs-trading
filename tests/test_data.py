@@ -1,5 +1,6 @@
 import sys
 import types
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -35,7 +36,7 @@ def test_cache_key_includes_clean_schema(monkeypatch):
     p_other = cache_path(tickers, "2020-01-01", "2021-01-01")
     assert p_current != p_other
     # The shipped schema token is the current one.
-    assert CLEAN_SCHEMA == "v4"
+    assert CLEAN_SCHEMA == "v5"
 
 
 def test_clean_panel_never_backfills_leading_nans():
@@ -186,3 +187,83 @@ def test_use_cache_false_ignores_the_cache(monkeypatch, tmp_path, use_cache):
     monkeypatch.setattr(pd, "read_parquet", lambda path: close * 9)
     prices = data.load_prices(("A", "B"), cache_dir=tmp_path, use_cache=use_cache).prices
     pd.testing.assert_frame_equal(prices, close * 9 if use_cache else close)
+
+
+def _fake_yahoo(monkeypatch, close):
+    """Answer downloads with ``close`` and keep parquet files in memory."""
+    calls, files = [], {}
+    fake = types.ModuleType("yfinance")
+
+    def download(*args, **kwargs):
+        calls.append(args)
+        return pd.concat({"Close": close[0]}, axis=1)
+
+    fake.download = download
+    monkeypatch.setitem(sys.modules, "yfinance", fake)
+
+    def to_parquet(self, path):
+        files[path] = self.copy()
+        path.touch()
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", to_parquet)
+    monkeypatch.setattr(pd, "read_parquet", lambda path: files[path])
+    return calls, files
+
+
+@pytest.mark.parametrize("coverage_filter", [False, True])
+@pytest.mark.parametrize("absent", [False, True])
+def test_incomplete_download_warns_and_is_not_cached(
+    monkeypatch, tmp_path, coverage_filter, absent
+):
+    # Yahoo times out for C and B. The panel is still returned, but it must not be
+    # cached: the next call has to download again and then cache the full panel.
+    full = pd.DataFrame({t: np.arange(1.0, 6.0) for t in "ABC"}, index=_index(5))
+    partial = full.drop(columns=["B", "C"]) if absent else full.assign(B=np.nan, C=np.nan)
+    close = [partial]
+    calls, files = _fake_yahoo(monkeypatch, close)
+
+    def load():
+        return data.load_prices(
+            ("C", "A", "B"), cache_dir=tmp_path, coverage_filter=coverage_filter
+        )
+
+    with pytest.warns(UserWarning, match="no prices for B, C over") as caught:
+        result = load()
+    # The warning points at the load_prices call, inside load().
+    first = load.__code__.co_firstlineno
+    assert caught[0].filename == __file__
+    assert first < caught[0].lineno <= first + 3
+    assert result.meta["missing"] == ["B", "C"]
+    # The default panel keeps failed tickers as empty columns; the filter drops them.
+    kept = ["A"] if coverage_filter or absent else ["A", "B", "C"]
+    pd.testing.assert_frame_equal(result.prices, partial[kept], check_freq=False)
+    assert not files and not list(tmp_path.iterdir())
+
+    close[0] = full
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        again, cached = load(), load()
+    assert len(calls) == 2  # downloaded again, then served from the cache
+    assert again.meta["missing"] == cached.meta["missing"] == []
+    assert cached.meta["source"] == "cache"
+    pd.testing.assert_frame_equal(cached.prices, full, check_freq=False)
+
+
+def test_partly_missing_history_is_cached_without_warning(monkeypatch, tmp_path):
+    # A late start or a gap is normal data, not a failed download. Yahoo's ticker
+    # names are upper case whatever the caller typed.
+    close = pd.DataFrame({"A": [1.0, 2.0, 3.0], "B": [np.nan, np.nan, 5.0]}, index=_index(3))
+    _, files = _fake_yahoo(monkeypatch, [close])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = data.load_prices(("a", "B"), cache_dir=tmp_path)
+    assert result.meta["missing"] == []
+    assert len(files) == 1
+
+
+def test_download_without_any_price_raises(monkeypatch, tmp_path):
+    close = pd.DataFrame({"A": [np.nan] * 3, "B": [np.nan] * 3}, index=_index(3))
+    _, files = _fake_yahoo(monkeypatch, [close])
+    with pytest.raises(RuntimeError, match="no prices"):
+        data.load_prices(("A", "B"), cache_dir=tmp_path)
+    assert not files

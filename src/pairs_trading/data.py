@@ -26,6 +26,11 @@ some markets trade counts as missing for the others and can push them below
 ``min_coverage``. Align the calendars, or pass the same lower ``min_coverage`` to
 the selector and the backtest.
 
+If the download returns no prices at all for some tickers (for example, because
+Yahoo timed out), :func:`load_prices` names them in a warning and does not cache the
+panel, so the next call downloads again. It cannot detect a ticker for which only
+part of the history is missing.
+
 Yahoo's adjusted prices are rescaled by later dividends and splits. Rescaling a
 ticker by a constant does not change selection or returns.
 
@@ -48,6 +53,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -60,14 +66,16 @@ __all__ = [
     "load_prices",
 ]
 
-# Version token for the cleaning schema. It is folded into the cache key so that
-# changing the missing-data policy invalidates every previously cached panel:
+# Version token for the cached panels. It is folded into the cache key so that
+# changing the missing-data or caching policy invalidates every cached panel:
 # a panel written under an older cleaning rule maps to a different key and is
 # re-cleaned from source rather than silently reused.
 #   v4 — the default panel leaves all gaps missing and only drops all-NaN rows.
 #        The rectangular full-span coverage filter, which also fills interior
 #        gaps, is opt-in (coverage_filter=True) and exploration-only.
-CLEAN_SCHEMA = "v4"
+#   v5 — same cleaning; incomplete downloads are no longer cached. Older entries
+#        may lack tickers whose download failed.
+CLEAN_SCHEMA = "v5"
 
 # A liquid, sector-diversified sample of large-cap S&P 500 constituents.
 # Chosen to include several intuitively related pairs (e.g. KO/PEP, V/MA,
@@ -302,8 +310,10 @@ def load_prices(
     """Load adjusted close prices, using the local cache when available.
 
     On a cache miss, prices are downloaded with :mod:`yfinance` and written to
-    the cache. If the cache file exists it is read directly and no network call
-    is made. When the network is unavailable and no cache exists, a
+    the cache unless the download returns no prices for one or more requested
+    tickers. In that case, a ``UserWarning`` names those tickers,
+    ``meta["missing"]`` lists them and nothing is cached. If the cache file exists it is read directly and no network call is
+    made. When the network is unavailable and no cache exists, a
     ``RuntimeError`` is raised with a clear message.
 
     By default (``coverage_filter=False``) missing prices stay missing and no
@@ -355,7 +365,12 @@ def load_prices(
     ------
     RuntimeError
         If a download is required but :mod:`yfinance` is not installed, or the
-        download returns no data.
+        download returns no prices for any ticker.
+
+    Warns
+    -----
+    UserWarning
+        If the download returns no prices for some of the tickers.
     """
     cache_dir = Path(cache_dir)
     path = cache_path(
@@ -380,6 +395,7 @@ def load_prices(
             "cache_path": str(path),
             "min_coverage": min_coverage,
             "coverage_filter": coverage_filter,
+            "missing": [],  # incomplete downloads are never cached
         }
         return PriceData(prices, meta)
 
@@ -415,9 +431,24 @@ def load_prices(
         close.columns = [tickers[0]]
 
     close = close.sort_index()
+    # yfinance does not raise when single tickers fail: it returns them as all-NaN
+    # columns. It also upper-cases ticker names.
+    priced = {str(c).upper() for c in close.columns[close.notna().any()]}
+    missing = sorted({t for t in tickers if t.upper() not in priced})
+    if not priced:
+        raise RuntimeError(
+            f"yfinance returned no prices for {tickers} over {start}..{end}."
+        )
+    if missing:
+        warnings.warn(
+            f"yfinance returned no prices for {', '.join(missing)} over "
+            f"{start}..{end}. Results will exclude those tickers. The panel is not cached, "
+            "so the next call downloads again.",
+            stacklevel=2,
+        )
     panel = _clean_panel(close, min_coverage, coverage_filter=coverage_filter)
 
-    if use_cache:
+    if use_cache and not missing:
         cache_dir.mkdir(parents=True, exist_ok=True)
         try:
             # Cache the ALREADY-CLEANED panel (clean once on write, trust on
@@ -438,5 +469,6 @@ def load_prices(
         "min_coverage": min_coverage,
         "coverage_filter": coverage_filter,
         "dropped": sorted(set(tickers) - set(panel.columns)),
+        "missing": missing,
     }
     return PriceData(panel, meta)
