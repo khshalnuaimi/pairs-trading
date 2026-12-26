@@ -119,9 +119,9 @@ By default, the workflow above uses only past prices to choose and trade pairs:
 The figures and numbers below come from running the examples on real Yahoo
 Finance data — no values are hand-edited. The scripts use fixed dates, so a rerun
 should differ only if Yahoo has revised its past prices or library versions
-differ. The figures were produced before `load_prices` stopped filling gaps and
-have not been rerun since. If the downloaded prices have no gaps, that change
-makes no difference.
+differ. Both studies were rerun on 26 December 2026 after `load_prices` stopped
+filling gaps. The downloaded prices had no gaps, and the distance pairs, their
+SSD values and every value in the tables below came out the same.
 
 ### Quickstart (`examples/01_quickstart.py`)
 
