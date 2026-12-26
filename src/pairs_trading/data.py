@@ -12,41 +12,36 @@ module, so it works on any in-memory price panel without a network connection.
 Missing-data policy
 -------------------
 Yahoo Finance occasionally returns gaps (holidays differ across listings, late
-IPOs, delistings). The policy is deliberately leak-free: **no future price may
-ever flow backwards into an earlier date, and no price from after a name stops
-trading is ever carried forward as if it were still live.** Concretely:
+IPOs, delistings). By default (``coverage_filter=False``) :func:`load_prices`
+**leaves every gap missing**. It fills nothing and drops no ticker; it only drops
+dates on which no ticker has a price. Whether a price is missing on a date
+therefore never depends on later dates. Filling a gap only when the ticker trades again later would
+let future trading change past values, and could decide which names are selected.
 
-1. Forward-fill *interior* gaps only — a missing day **between two real
-   observations** carries the last observed price forward, which uses only past
-   information. Leading NaNs (dates before an asset had any price, e.g. a late
-   IPO) are **never** back-filled, and trailing NaNs (dates after an asset stops
-   trading, e.g. a delisting) are **never** forward-filled. Carrying a delisted
-   name's stale last price forward would fabricate live quotes and P&L out of a
-   dead series — exactly the kind of survivorship artefact this module refuses.
-2. Rows that are NaN for *every* column (a non-trading date across the whole
-   panel) are dropped.
+The later steps handle missing prices themselves. The selectors and
+:func:`~pairs_trading.backtest.run_backtest` choose names from formation-window
+coverage alone. The backtest keeps the current position on a day when a leg has
+no price. If the tickers follow different trading calendars, a day on which only
+some markets trade counts as missing for the others and can push them below
+``min_coverage``. Align the calendars, or pass the same lower ``min_coverage`` to
+the selector and the backtest.
 
-That is the **default** :func:`load_prices` output (``coverage_filter=False``):
-leak-free per-series hygiene with the panel left possibly ragged (late starters
-keep their leading NaNs, delisted names keep their trailing NaNs). It is safe to
-feed straight into selection and the backtest because **no future availability
-ever decides which names are in the panel** — the backtest picks its tradeable
-universe from the FORMATION window alone (see
-:func:`~pairs_trading.backtest.run_backtest`), and the selectors score on the
-formation slice only.
+Yahoo's adjusted prices are rescaled by later dividends and splits. Rescaling a
+ticker by a constant does not change selection or returns.
 
 The loader also offers an **opt-in rectangular-panel convenience**
 (``coverage_filter=True``) for pure exploration: tickers whose coverage over the
 *entire requested window* is below ``min_coverage`` (default 95%) are dropped,
 the panel is trimmed to a common rectangular window, and any column still ragged
-after interior fill is dropped, yielding a clean dense matrix. **This convenience
+after its interior gaps are forward-filled is dropped, yielding a clean dense
+matrix. **This convenience
 must never be used as backtest input.** Coverage over the whole requested span
 mixes the formation and trading windows, so dropping a name because it is absent
 in the *future* (trading) portion uses information unavailable at the
 formation/trading decision point — a survivorship-style look-ahead leak. The
 flag therefore defaults to ``False`` precisely so the documented
 ``load_prices(...).prices`` → ``select_*`` → ``run_backtest`` workflow cannot
-introduce that leak by construction.
+introduce that leak.
 """
 
 from __future__ import annotations
@@ -69,12 +64,10 @@ __all__ = [
 # changing the missing-data policy invalidates every previously cached panel:
 # a panel written under an older cleaning rule maps to a different key and is
 # re-cleaned from source rather than silently reused.
-#   v3 — leak-free hygiene is the DEFAULT (interior-only fill, drop all-NaN rows,
-#        NO full-span coverage filter); the rectangular full-span coverage filter
-#        is opt-in (coverage_filter=True) and exploration-only, so the default
-#        load_prices output is safe to feed into the backtest with no future-
-#        availability look-ahead.
-CLEAN_SCHEMA = "v3"
+#   v4 — the default panel leaves all gaps missing and only drops all-NaN rows.
+#        The rectangular full-span coverage filter, which also fills interior
+#        gaps, is opt-in (coverage_filter=True) and exploration-only.
+CLEAN_SCHEMA = "v4"
 
 # A liquid, sector-diversified sample of large-cap S&P 500 constituents.
 # Chosen to include several intuitively related pairs (e.g. KO/PEP, V/MA,
@@ -167,7 +160,7 @@ def cache_path(
         is a different cache entry.
     coverage_filter : bool, default False
         Whether the rectangular full-span coverage filter was applied. Folded
-        into the key so the leak-free default panel and the opt-in rectangular
+        into the key so the default panel and the opt-in rectangular
         panel never collide in the cache.
 
     Returns
@@ -195,14 +188,17 @@ def _ffill_interior(prices: pd.DataFrame) -> pd.DataFrame:
     """Forward-fill *interior* gaps only — never leading or trailing NaNs.
 
     An interior gap is a missing observation that lies **between two real
-    observations** of the same series; carrying the last real price forward into
-    it uses only past information. A plain :meth:`~pandas.DataFrame.ffill` would
+    observations** of the same series; the last real price is carried forward into
+    it. A plain :meth:`~pandas.DataFrame.ffill` would
     additionally fill *trailing* NaNs (dates after a series stops trading),
     propagating a delisted name's stale last price forward as if it were still
     live — a survivorship artefact. This helper fills interior gaps and then
     restores the trailing NaNs, so a dead series stays dead after its last real
     print. Leading NaNs are untouched by ``ffill`` to begin with (no prior
-    observation to carry forward), so no future price ever leaks backwards.
+    observation to carry forward).
+
+    Whether a gap is filled depends on whether the series trades again later, so
+    this is used only for the exploration panel (``coverage_filter=True``).
 
     Parameters
     ----------
@@ -229,11 +225,9 @@ def _clean_panel(
     *,
     coverage_filter: bool = False,
 ) -> pd.DataFrame:
-    """Apply the leak-free missing-data policy to a raw price panel.
+    """Apply the missing-data policy to a raw price panel.
 
-    The policy never lets a future price flow backwards into an earlier date,
-    and never carries a delisted name's last price forward as if it were still
-    trading. See the module docstring for the full rationale.
+    See the module docstring for the full rationale.
 
     Parameters
     ----------
@@ -243,12 +237,9 @@ def _clean_panel(
         Minimum fraction of non-missing observations a ticker must have to be
         retained (only applied when ``coverage_filter`` is ``True``).
     coverage_filter : bool, keyword-only, default False
-        When ``False`` (the default, and the mode backed by :func:`load_prices`),
-        perform leak-free per-series hygiene only (interior-gap fill, drop rows
-        that are all-NaN across every column) and apply **no** forward-looking
-        coverage filter — the panel may stay ragged and the backtest decides its
-        universe from the formation window alone rather than from coverage over
-        the whole requested span. When ``True`` (the opt-in exploration
+        When ``False`` (the default), only drop rows that are all-NaN across
+        every column. Gaps stay missing and no coverage filter is applied, so the
+        panel may be ragged. When ``True`` (the opt-in exploration
         convenience), drop tickers below ``min_coverage`` and trim the panel to a
         common rectangular window of real prices; this uses full-span coverage
         and must not be used as backtest input.
@@ -259,32 +250,26 @@ def _clean_panel(
         With ``coverage_filter=True``: a rectangular panel whose first row is the
         first date on which every retained ticker has a real (observed, never
         back-filled) price. With ``coverage_filter=False``: the same columns with
-        interior gaps filled and leading/trailing gaps preserved.
+        every gap left missing.
 
     Notes
     -----
-    Forward-fill is **interior only** (see :func:`_ffill_interior`): leading NaNs
-    (pre-IPO) are never back-filled and trailing NaNs (post-delisting) are never
-    forward-filled, so no fabricated price ever enters the panel.
+    With ``coverage_filter=True``, forward-fill is **interior only** (see
+    :func:`_ffill_interior`): leading NaNs (pre-IPO) are never back-filled and
+    trailing NaNs (post-delisting) are never forward-filled.
     """
     if not coverage_filter:
-        # Leak-free per-series hygiene only: interior-gap fill (no leading
-        # back-fill, no trailing forward-fill), then drop rows that are NaN for
-        # every column. No coverage filter — the caller (the backtest) chooses
-        # its universe from the formation window, never from full-span coverage.
-        if prices.empty or prices.shape[1] == 0:
-            return prices.copy()
-        panel = _ffill_interior(prices)
-        return panel.dropna(axis=0, how="all")
+        # Fill nothing: whether a gap "ends" is only known later. No coverage
+        # filter either; the backtest picks its universe from the formation window.
+        return prices.dropna(axis=0, how="all")
 
     coverage = prices.notna().mean(axis=0)
     keep = coverage[coverage >= min_coverage].index
     panel = prices[keep].copy()
     if panel.empty or panel.shape[1] == 0:
         return panel
-    # Forward-fill INTERIOR gaps only (uses past information). Leading NaNs are
-    # never back-filled and trailing NaNs are never carried forward, so no future
-    # price leaks backwards and no delisted price is propagated.
+    # Forward-fill INTERIOR gaps only. Leading NaNs are never back-filled and
+    # trailing NaNs are never carried forward, so no delisted price is propagated.
     panel = _ffill_interior(panel)
     # Start the panel at the latest first-valid date across retained tickers, so
     # every column has a real (never back-filled) price from row 0. This trims
@@ -295,7 +280,7 @@ def _clean_panel(
         panel = panel.loc[common_start:]
     # Drop any column still holding a NaN (a leading gap that survived the trim,
     # or a trailing gap from an early delisting that interior fill left in place)
-    # and any residual NaN rows, yielding a rectangular leak-free panel. This is
+    # and any residual NaN rows, yielding a rectangular panel. This is
     # a stand-alone-loader convenience: it never fabricates the delisted name's
     # missing tail, it simply excludes a name that is not present for the whole
     # rectangular window.
@@ -321,17 +306,13 @@ def load_prices(
     is made. When the network is unavailable and no cache exists, a
     ``RuntimeError`` is raised with a clear message.
 
-    The default (``coverage_filter=False``) applies **leak-free per-series
-    hygiene only** — interior-gap forward-fill (never leading back-fill, never
-    trailing forward-fill) plus dropping rows that are NaN across every column —
-    and applies **no** coverage filter. The returned panel may therefore be
-    ragged (late starters keep leading NaNs, delisted names keep trailing NaNs),
-    and it is **safe to feed straight into selection and the backtest**: which
-    names are eligible to trade is decided from the formation window alone (see
-    :func:`~pairs_trading.backtest.run_backtest`), never from future
-    availability. This is why the documented ``load_prices(...).prices`` →
-    ``select_*`` → ``run_backtest`` workflow cannot introduce future-availability
-    look-ahead.
+    By default (``coverage_filter=False``) missing prices stay missing and no
+    ticker is dropped; only dates without any price are removed. The panel may
+    therefore be ragged (late starters keep leading NaNs, delisted names keep
+    trailing NaNs). It is **safe to feed straight into selection and the
+    backtest**: whether a price is missing never depends on later dates, and which
+    names are eligible to trade is decided from the formation window (see
+    :func:`~pairs_trading.backtest.run_backtest`).
 
     .. warning::
 
@@ -355,13 +336,13 @@ def load_prices(
         Directory used for caching. Created if missing.
     use_cache : bool, default True
         If True, read from / write to the cache. If False, always re-download
-        (and still write the result to the cache for later reuse).
+        and leave the cache untouched.
     min_coverage : float, default 0.95
         Minimum non-missing fraction for a ticker to be retained. Only consulted
         when ``coverage_filter=True``.
     coverage_filter : bool, default False
-        When ``False`` (default), leak-free hygiene only — safe as backtest
-        input. When ``True``, apply the full-span rectangular coverage filter for
+        When ``False`` (default), leave gaps missing — safe as backtest input.
+        When ``True``, apply the full-span rectangular coverage filter for
         exploration only (see the warning above); **do not** feed its output to a
         backtest.
 

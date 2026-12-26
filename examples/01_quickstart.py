@@ -41,10 +41,9 @@ TICKERS = (
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # load_prices defaults to coverage_filter=False: leak-free hygiene only
-    # (interior-gap fill, no full-span coverage filter), so the panel is safe to
-    # feed straight into selection and the backtest -- run_backtest picks its
-    # universe from the formation window alone, never from future availability.
+    # load_prices leaves missing prices missing and drops no ticker by default, so
+    # the panel is safe to feed straight into selection and the backtest:
+    # run_backtest picks its universe from the formation window alone.
     data = load_prices(TICKERS, start="2018-01-01", end="2020-12-31")
     prices = data.prices
     print(f"Loaded {data!r}")

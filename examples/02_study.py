@@ -41,7 +41,7 @@ PVALUE = 0.05
 
 
 def _windows(n_rows: int, formation: int, trading: int) -> list[tuple[int, int]]:
-    """Non-overlapping (formation_start, trading_end) windows covering the panel."""
+    """Non-overlapping (formation_start, trading_end) windows that fit in the panel."""
     step = formation + trading
     starts = range(0, n_rows - step + 1, step)
     return [(s, s + step) for s in starts]
@@ -50,10 +50,9 @@ def _windows(n_rows: int, formation: int, trading: int) -> list[tuple[int, int]]
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # load_prices defaults to coverage_filter=False: leak-free hygiene only (no
-    # full-span coverage filter), so feeding the panel into select_* and
-    # run_backtest introduces no future-availability look-ahead -- the backtest
-    # selects its tradeable universe from each formation window alone.
+    # load_prices leaves missing prices missing and drops no ticker by default, so
+    # the panel is safe to feed into select_* and run_backtest: the tradeable
+    # universe is chosen from each formation window alone.
     data = load_prices(DEFAULT_TICKERS, start="2017-01-01", end="2022-12-31")
     prices = data.prices
     print(f"Loaded {data!r}")

@@ -146,7 +146,8 @@ def select_pairs_distance(
     Pairs with too little joint history (SSD ``+inf``; see :func:`ssd_matrix`)
     are excluded, so a non-overlapping or all-missing pair can never rank as the
     tightest. The SSD is a sum over shared dates, so a ticker with a short history
-    would also score low; tickers below ``min_coverage`` are dropped first.
+    would also score low; tickers below ``min_coverage`` are dropped first. Smaller
+    gaps still lower the score slightly.
 
     Parameters
     ----------

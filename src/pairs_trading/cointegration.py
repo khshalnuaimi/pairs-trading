@@ -11,8 +11,8 @@ two-step test:
    where :math:`\\beta` is the *hedge ratio*.
 
 2. Test the OLS residuals :math:`\\hat\\varepsilon_t` for a unit root. Rejecting
-   the unit-root null implies the residual spread is stationary, so the pair is
-   cointegrated.
+   the unit-root null is evidence that the residual spread is stationary, i.e.
+   that the pair is cointegrated.
 
 A subtlety on the test statistic. A plain augmented Dickey-Fuller (ADF) test on
 the residuals uses the *wrong* critical values: the residuals come from a
@@ -112,11 +112,14 @@ def _ordered_test(y: pd.Series, x: pd.Series) -> tuple[float, float, float, floa
     Raises
     ------
     ValueError
-        If either input is constant (no variation), which makes the
-        cointegrating regression rank-deficient and the test meaningless.
+        If either input holds an infinite value, or is constant (no variation),
+        which makes the cointegrating regression rank-deficient and the test
+        meaningless.
     """
     y_arr = y.to_numpy(dtype=float)
     x_arr = x.to_numpy(dtype=float)
+    if not (np.isfinite(y_arr).all() and np.isfinite(x_arr).all()):
+        raise ValueError("Non-finite prices: cointegration test is undefined.")
     # A constant regressor or regressand makes the EG regression rank-deficient.
     # ``add_constant`` would otherwise silently emit a single column (no slope
     # term) and the params lookup would IndexError. Reject it cleanly instead.
@@ -142,7 +145,7 @@ def engle_granger_pair(p1: pd.Series, p2: pd.Series) -> CointResult:
     """Engle-Granger test on a single pair, choosing the better ordering.
 
     Both regressions (``p1`` on ``p2`` and ``p2`` on ``p1``) are estimated and
-    the ordering with the smaller ADF p-value is returned.
+    the ordering with the smaller Engle-Granger p-value is returned.
 
     Parameters
     ----------
@@ -158,7 +161,8 @@ def engle_granger_pair(p1: pd.Series, p2: pd.Series) -> CointResult:
     Raises
     ------
     ValueError
-        If fewer than three overlapping observations remain after alignment.
+        If fewer than three overlapping observations remain after alignment, or
+        a series is constant or holds an infinite value.
     """
     joined = pd.concat([p1, p2], axis=1, join="inner").dropna()
     if len(joined) < 3:
@@ -187,8 +191,9 @@ def engle_granger_pairs(
     Tickers below ``min_coverage`` are dropped first, because the test is
     unreliable with few observations. Every unordered pair of the remaining
     columns is tested over the formation window. Pairs whose preferred-ordering
-    ADF p-value is below ``pvalue_threshold`` are returned, sorted from most to
-    least significant.
+    Engle-Granger p-value is below ``pvalue_threshold`` are returned, sorted from
+    most to least significant. Pairs that cannot be tested (for example a constant
+    series or an infinite price) are skipped.
 
     Parameters
     ----------
@@ -196,7 +201,7 @@ def engle_granger_pairs(
         Wide price panel. If ``formation`` is given, only the first
         ``formation`` rows are used.
     pvalue_threshold : float, default 0.05
-        Maximum ADF p-value for a pair to count as cointegrated.
+        Pairs with an Engle-Granger p-value below this are selected.
     formation : int or None, default None
         Length of the formation window in rows. ``None`` uses the whole panel.
     min_coverage : float, default 0.95
@@ -208,7 +213,7 @@ def engle_granger_pairs(
     Returns
     -------
     list of CointResult
-        Selected pairs sorted by ascending ADF p-value (strongest first).
+        Selected pairs sorted by ascending Engle-Granger p-value (strongest first).
 
     Raises
     ------

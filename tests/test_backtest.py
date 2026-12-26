@@ -3,8 +3,9 @@ import pandas as pd
 import pytest
 
 from pairs_trading import backtest
+from pairs_trading.backtest import run_backtest
 from pairs_trading.cointegration import CointResult
-from pairs_trading.distance import PairScore
+from pairs_trading.distance import PairScore, select_pairs_distance
 
 
 def _index(n: int) -> pd.DatetimeIndex:
@@ -400,3 +401,86 @@ def test_formation_too_large_raises():
     panel = pd.DataFrame({"A": [1.0, 2.0, 3.0], "B": [1.0, 1.5, 2.0]})
     with pytest.raises(ValueError):
         backtest.run_backtest(panel, [PairScore("A", "B", 0.0)], formation=3)
+
+
+def _gap_case(gap: slice) -> tuple[pd.DataFrame, pd.DataFrame, PairScore]:
+    # B is flat. A enters a short-spread position on trading day 5 and holds it.
+    # It then moves during ``gap``, where its prices may be missing.
+    n_form, n_trade = 60, 40
+    rng = np.random.default_rng(4)
+    a = 100 + np.concatenate([rng.normal(0, 0.5, n_form), np.full(n_trade, 0.0)])
+    a[n_form + 5 :] = 110.0
+    a[n_form + 15 :] = 106.0
+    panel = pd.DataFrame(
+        {"A": a, "B": 100.0}, index=pd.date_range("2020-01-01", periods=100, freq="B")
+    )
+    gapped = panel.copy()
+    gapped.iloc[gap, 0] = np.nan
+    return panel, gapped, PairScore("A", "B", 0.0)
+
+
+@pytest.mark.parametrize("legs", [("A", "B"), ("B", "A")])
+def test_move_across_a_gap_is_earned_when_trading_resumes(legs):
+    panel, gapped, _ = _gap_case(slice(70, 80))
+    pair = PairScore(*legs, 0.0)
+    full = run_backtest(panel, [pair], formation=60).pairs[0]
+    gap = run_backtest(gapped, [pair], formation=60).pairs[0]
+    # The position is kept through the gap and the 110 -> 106 move is booked on
+    # the day trading resumes, so the total equals the run without a gap.
+    assert (gap.positions == full.positions).all()
+    assert (gap.returns.iloc[10:20] == 0.0).all()
+    assert gap.returns.iloc[20] == pytest.approx(4 / 210, rel=0.01)
+    assert gap.returns.sum() == pytest.approx(full.returns.sum())
+
+
+def test_no_position_is_opened_while_a_leg_has_no_price():
+    # B drops while A has no price. A stale price of A would signal an entry at
+    # once; the trade can only open on the first day A has a price again.
+    panel, _, pair = _gap_case(slice(0, 0))
+    panel.iloc[60:, 0] = 100.0
+    panel.iloc[63:70, 0] = np.nan
+    panel.iloc[65:, 1] = 90.0
+    positions = run_backtest(panel, [pair], formation=60).pairs[0].positions
+    assert (positions.iloc[:10] == 0).all()
+    assert positions.iloc[10] == -1
+
+
+@pytest.mark.parametrize("legs", [("A", "B"), ("B", "A")])
+def test_pair_earns_nothing_after_a_leg_stops_trading(legs):
+    # A never trades again after day 14; B moves on day 18.
+    _, gapped, _ = _gap_case(slice(75, 100))
+    gapped.iloc[78:, 1] = 102.0
+    result = run_backtest(gapped, [PairScore(*legs, 0.0)], formation=60).pairs[0]
+    assert (result.positions.iloc[15:] != 0).all()
+    assert (result.returns.iloc[15:] == 0.0).all()
+
+
+def test_no_one_legged_return_when_the_other_leg_stops_during_a_gap():
+    # A has a gap and trades again, but B has stopped by then. Booking B's move
+    # without A's would be a one-legged return.
+    _, gapped, pair = _gap_case(slice(70, 80))
+    gapped.iloc[72:, 1] = 120.0
+    gapped.iloc[75:, 1] = np.nan
+    result = run_backtest(gapped, [pair], formation=60).pairs[0]
+    assert (result.returns.iloc[10:] == 0.0).all()
+
+
+def test_result_does_not_depend_on_prices_after_the_trading_window():
+    # A gap that starts in the window and ends after it must not be valued with
+    # knowledge of the later price.
+    _, gapped, pair = _gap_case(slice(75, 90))
+    gapped.iloc[78:, 1] = 102.0
+    long = run_backtest(gapped, [pair], formation=60, trading=20)
+    short = run_backtest(gapped.iloc[:80], [pair], formation=60, trading=20)
+    pd.testing.assert_series_equal(long.portfolio_returns, short.portfolio_returns)
+
+
+def test_non_string_ticker_labels_work():
+    panel, _, _ = _gap_case(slice(0, 0))
+    labelled = panel.set_axis([1, 2], axis=1)
+    pairs = select_pairs_distance(labelled, formation=60)
+    result = run_backtest(labelled, pairs, formation=60)
+    by_hand = run_backtest(labelled, [PairScore(1, 2, 0.0)], formation=60)
+    expected = run_backtest(panel, [PairScore("A", "B", 0.0)], formation=60)
+    for got in (result, by_hand):
+        pd.testing.assert_series_equal(got.portfolio_returns, expected.portfolio_returns)

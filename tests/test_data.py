@@ -1,5 +1,9 @@
+import sys
+import types
+
 import numpy as np
 import pandas as pd
+import pytest
 
 import pairs_trading.data as data
 from pairs_trading.data import CLEAN_SCHEMA, _clean_panel, _ffill_interior, cache_path
@@ -26,12 +30,12 @@ def test_cache_key_includes_clean_schema(monkeypatch):
     # invalidates every previously cached panel (a panel cleaned under an older
     # policy maps to a different key and is re-cleaned, never silently reused).
     tickers = ("A", "B", "C")
-    p_v3 = cache_path(tickers, "2020-01-01", "2021-01-01")
+    p_current = cache_path(tickers, "2020-01-01", "2021-01-01")
     monkeypatch.setattr(data, "CLEAN_SCHEMA", "v_other")
     p_other = cache_path(tickers, "2020-01-01", "2021-01-01")
-    assert p_v3 != p_other
+    assert p_current != p_other
     # The shipped schema token is the current one.
-    assert CLEAN_SCHEMA == "v3"
+    assert CLEAN_SCHEMA == "v4"
 
 
 def test_clean_panel_never_backfills_leading_nans():
@@ -57,8 +61,7 @@ def test_clean_panel_never_backfills_leading_nans():
 
 
 def test_clean_panel_forward_fills_interior_gaps_only():
-    # An interior gap is forward-filled (carries the last *past* price), which
-    # uses no future information.
+    # In the exploration panel an interior gap carries the last *past* price.
     n = 10
     a = np.arange(100.0, 110.0)
     c = np.array([10.0, 11.0, np.nan, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0])
@@ -67,7 +70,7 @@ def test_clean_panel_forward_fills_interior_gaps_only():
     panel = _clean_panel(raw, min_coverage=0.5, coverage_filter=True)
 
     # The gap at index 2 is filled with the prior observation (11.0), never the
-    # future one (13.0) -- no look-ahead.
+    # future one (13.0).
     assert panel["C"].iloc[2] == 11.0
     assert panel.notna().all().all()
 
@@ -124,7 +127,7 @@ def test_clean_panel_never_forward_fills_trailing_delisting_gap():
     assert list(panel.columns) == ["A"]
     assert panel.notna().all().all()
 
-    # coverage_filter=False (backtest hygiene): DEAD is KEPT but its tail stays
+    # coverage_filter=False (backtest input): DEAD is KEPT but its tail stays
     # NaN -- the stale last price (15.0) is never carried forward.
     hygiene = _clean_panel(raw, min_coverage=0.5, coverage_filter=False)
     assert list(hygiene.columns) == ["A", "DEAD"]
@@ -135,7 +138,7 @@ def test_clean_panel_never_forward_fills_trailing_delisting_gap():
 
 
 def test_clean_panel_no_coverage_filter_keeps_all_columns():
-    # With coverage_filter=False the leak-free hygiene path applies NO
+    # With coverage_filter=False the default path applies NO
     # forward-looking coverage filter: even a sparse column is retained (the
     # backtest, not this function, decides the universe -- from formation only).
     n = 10
@@ -145,3 +148,41 @@ def test_clean_panel_no_coverage_filter_keeps_all_columns():
 
     panel = _clean_panel(raw, min_coverage=0.95, coverage_filter=False)
     assert list(panel.columns) == ["A", "SPARSE"]
+
+
+def test_default_panel_depends_on_each_date_alone():
+    # Cutting the raw panel at any date must give the same rows as cutting the
+    # cleaned panel: no value may depend on what happens later.
+    raw = pd.DataFrame(
+        {
+            "A": [1.0, np.nan, np.nan, 4.0, np.nan, 6.0, np.nan],
+            "B": [np.nan, 2.0, np.nan, np.nan, 5.0, np.nan, np.nan],
+        },
+        index=_index(7),
+    )
+    full = _clean_panel(raw, min_coverage=0.95)
+    # Only the dates on which no ticker has a price are dropped.
+    pd.testing.assert_frame_equal(full, raw.iloc[[0, 1, 3, 4, 5]])
+    for k in range(1, 8):
+        cut = _clean_panel(raw.iloc[:k], min_coverage=0.95)
+        pd.testing.assert_frame_equal(
+            cut, full.loc[: raw.index[k - 1]], check_freq=False
+        )
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_use_cache_false_ignores_the_cache(monkeypatch, tmp_path, use_cache):
+    close = pd.DataFrame({"A": [1.0, 2.0], "B": [3.0, 4.0]}, index=_index(2))
+    fake = types.ModuleType("yfinance")
+    fake.download = lambda *a, **k: pd.concat({"Close": close}, axis=1)
+    monkeypatch.setitem(sys.modules, "yfinance", fake)
+    written = []
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", lambda self, path: written.append(path))
+    data.load_prices(("A", "B"), cache_dir=tmp_path, use_cache=use_cache)
+    assert len(written) == int(use_cache)
+
+    # An existing cache file is read only with use_cache=True.
+    cache_path(("A", "B"), "2018-01-01", "2022-12-31", tmp_path).touch()
+    monkeypatch.setattr(pd, "read_parquet", lambda path: close * 9)
+    prices = data.load_prices(("A", "B"), cache_dir=tmp_path, use_cache=use_cache).prices
+    pd.testing.assert_frame_equal(prices, close * 9 if use_cache else close)

@@ -50,13 +50,21 @@ being held:
   ``P1n == P2n``); gross exposure is normalised to 1.0 throughout.
 
 A short-spread position (``-1``) is the negative of the long-spread return.
-Positions are lagged one period so a signal observed at the close of day *t* is
-acted on over day *t+1*, which removes look-ahead bias.
+Positions are lagged one period, so a signal observed at the close of day *t*
+earns the move from that close to the close of day *t+1*. This assumes that the
+trade fills at the close that produced the signal.
+
+On a day when a leg has no price the signal is undefined and the position is
+kept. For valuation only, the last price is carried across the gap: the missing
+leg's move is booked when it trades again, the other leg's moves daily. After the
+last day in the window on which both legs have a price, the pair earns zero.
+Returns inside a gap therefore depend on whether the leg trades again; selection
+and positions do not.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
@@ -230,6 +238,11 @@ def _pair_returns(
         Daily pair returns aligned to the trading-window index.
     """
     beta = hedge_ratio
+    # Carry the last price across gaps, so the move over a gap is not lost, but
+    # only up to the last day on which both legs have a price.
+    live = (p1 + p2).bfill().notna()
+    p1 = p1.ffill().where(live)
+    p2 = p2.ffill().where(live)
     p1_prev = p1.shift(1)
     p2_prev = p2.shift(1)
     # fill_method=None: never forward-fill a delisted leg before differencing,
@@ -331,6 +344,9 @@ def run_backtest(
             f"({len(prices)}) to leave a trading window."
         )
 
+    # The selectors return ticker names as strings; match them here.
+    prices = prices.set_axis([str(c) for c in prices.columns], axis=1)
+    pairs = [replace(p, asset1=str(p.asset1), asset2=str(p.asset2)) for p in pairs]
     formation_prices = prices.iloc[:formation]
     trade_end = formation + trading if trading is not None else len(prices)
     trading_prices = prices.iloc[formation:trade_end]

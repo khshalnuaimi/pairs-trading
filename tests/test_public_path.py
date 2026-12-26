@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from pairs_trading.backtest import run_backtest
+from pairs_trading.cointegration import engle_granger_pairs
 from pairs_trading.data import load_prices
 from pairs_trading.distance import select_pairs_distance
 
@@ -130,7 +131,7 @@ def test_public_path_default_loader_is_leak_free_end_to_end(monkeypatch, tmp_pat
     )
     _install_fake_yfinance(monkeypatch, raw)
 
-    # DEFAULT loader path (coverage_filter=False): leak-free hygiene only.
+    # DEFAULT loader path (coverage_filter=False): nothing filled or dropped.
     data = load_prices(
         ("A", "B", "DEAD", "SPARSE"),
         start="2018-01-01",
@@ -217,3 +218,37 @@ def test_public_path_future_availability_does_not_change_universe(monkeypatch, t
     # the default loader does not consult future coverage.
     assert survives == delisted
     assert any("DEAD" in pair for pair in delisted)
+
+
+def test_public_path_gap_across_split_does_not_depend_on_resumption(monkeypatch, tmp_path):
+    # X stops trading 17 days before the end of formation (93.3% coverage). Whether
+    # it trades again later must not change its formation prices or the selection.
+    n_form, n_trade = 252, 126
+    n = n_form + n_trade
+    rng = np.random.default_rng(11)
+    a = np.cumsum(rng.normal(0, 0.012, n))
+    log_prices = {
+        "A": a,
+        "A2": a + rng.normal(0, 0.01, n),
+        "X": a + rng.normal(0, 0.01, n),
+        "B": np.cumsum(rng.normal(0, 0.012, n)),
+    }
+    raw = 100 * np.exp(pd.DataFrame(log_prices, index=_index(n)))
+
+    def _run(resume: int):
+        close = raw.copy()
+        close.iloc[n_form - 17 : resume, close.columns.get_loc("X")] = np.nan
+        _install_fake_yfinance(monkeypatch, close)
+        prices = load_prices(tuple(close.columns), cache_dir=tmp_path / str(resume)).prices
+        return (
+            prices.iloc[:n_form],
+            engle_granger_pairs(prices, 0.05, formation=n_form),
+            select_pairs_distance(prices, n_top=3, formation=n_form),
+        )
+
+    formation_a, coint_a, dist_a = _run(resume=n_form + 10)
+    formation_b, coint_b, dist_b = _run(resume=n)
+    pd.testing.assert_frame_equal(formation_a, formation_b)
+    assert coint_a == coint_b
+    assert dist_a == dist_b
+    assert coint_a and not any("X" in (p.asset1, p.asset2) for p in coint_a + dist_a)

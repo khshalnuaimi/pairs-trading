@@ -186,3 +186,11 @@ def test_one_or_no_ticker_with_enough_history():
     panel.iloc[:200] = np.nan
     with pytest.raises(ValueError, match="min_coverage"):
         cointegration.engle_granger_pairs(panel)
+
+
+def test_infinite_price_skips_only_that_ticker():
+    rng = np.random.default_rng(5)
+    walks = 100 * np.exp(np.cumsum(rng.normal(0, 0.015, (120, 3)), axis=0))
+    panel = pd.DataFrame(walks, columns=list("ABC"), index=_index(120))
+    panel.iloc[50, 2] = np.inf
+    assert _tested(panel) == {frozenset("AB")}

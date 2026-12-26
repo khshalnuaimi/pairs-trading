@@ -38,7 +38,7 @@ Two non-stationary price series are cointegrated if some linear combination of t
 spread = P1 - (alpha + beta * P2)
 ```
 
-If the test rejects the unit-root null (p-value below a chosen threshold), the residual spread is stationary and the pair is selected. Both orderings of each pair are tested because OLS is not symmetric, and the ordering with the stronger stationarity evidence is kept.
+If the test rejects the unit-root null (p-value below a chosen threshold), the pair is selected and its residual spread is treated as stationary. Both orderings of each pair are tested because OLS is not symmetric, and the ordering with the stronger stationarity evidence is kept.
 
 One subtlety matters for correctness. A plain ADF test on the OLS residuals uses the *wrong* critical values: the residuals come from a regression that itself estimated the cointegrating vector, which shifts the null distribution. The selection decision therefore uses `statsmodels.tsa.stattools.coint`, the augmented Engle-Granger test with the correct MacKinnon p-values, while the reported hedge ratio and intercept still come from the explicit `OLS` fit so the traded spread matches the quantity tested. (Using the proper EG critical values is stricter than a naive residual-ADF screen, so it selects fewer pairs. It does not correct for testing many pairs at once; see the caveat under [The study](#the-study-examples02_studypy).)
 
@@ -65,9 +65,9 @@ return = ( P1 * r1 - beta * P2 * r2 ) / ( P1 + |beta| * P2 )
 per period — equivalently `v1 * r1 - v2 * r2` with the **price-level-dependent** dollar weights `v1 = P1 / (P1 + |beta| P2)` (long leg 1) and `v2 = beta * P2 / (P1 + |beta| P2)` (short leg 2). The P&L legs are computed on the same price series the traded spread is defined on, so the position's P&L and its signal never disagree about what is held:
 
 - **Distance** (hedge ratio = 1): trades a **near-dollar-neutral** book normalised to **unit gross exposure** — gross capital is held at 1 unit by the `P1 + |beta| P2` denominator, while the long and short legs carry *equal* dollars only when the two normalised leg prices coincide. Because both legs start at 1.0 by construction and distance selects pairs that track closely, the normalised prices stay near parity around the formation base, so the book is *approximately* dollar-neutral near formation; as the normalised legs drift apart out of sample the dollar weights `P1n / (P1n + P2n)` and `P2n / (P1n + P2n)` diverge from 50/50 and exact dollar-neutrality no longer holds. Unit gross exposure is guaranteed throughout; exact dollar-neutrality is not.
-- **Cointegration** (fitted `beta`): trades the **cointegrating hedge** — 1 share of leg 1 against `beta` shares of leg 2 — the combination that makes the residual spread stationary. This is **hedge-ratio / spread-neutral, not dollar-neutral** for `beta != 1` (the dollar value of the short leg is `beta * P2`, which equals `P1` only by coincidence). The P&L is normalised by gross exposure to **1 unit** of capital, and therefore genuinely depends on both the fitted hedge ratio and the price levels.
+- **Cointegration** (fitted `beta`): trades the **cointegrating hedge** — 1 share of leg 1 against `beta` shares of leg 2 — the combination whose residual spread passed the stationarity screen. This is **hedge-ratio / spread-neutral, not dollar-neutral** for `beta != 1` (the dollar value of the short leg is `beta * P2`, which equals `P1` only by coincidence). The P&L is normalised by gross exposure to **1 unit** of capital, and therefore genuinely depends on both the fitted hedge ratio and the price levels.
 
-Signals are lagged one day in the backtest so a level observed at today's close is acted on tomorrow. For the distance method, both the formation and trading spreads — and the P&L legs — are normalised to the **same** (formation-start) base price, so the fixed formation z-score moments stay coherent out of sample and the P&L legs match the traded spread exactly.
+Signals are lagged one day in the backtest. A level observed at today's close sets the position that earns the move from today's close to tomorrow's. This assumes the trade fills at today's close. For the distance method, both the formation and trading spreads — and the P&L legs — are normalised to the **same** (formation-start) base price, so the fixed formation z-score moments stay coherent out of sample and the P&L legs match the traded spread exactly.
 
 ## Install
 
@@ -102,13 +102,11 @@ Swap `select_pairs_distance` for `engle_granger_pairs(prices, pvalue_threshold=0
 
 ### How look-ahead is avoided
 
-By default, the workflow above avoids look-ahead, with one exception described below:
+By default, the workflow above uses only past prices to choose and trade pairs:
 
-- **`load_prices` applies leak-free hygiene only.** Interior gaps are forward-filled (using only past prices); leading NaNs (pre-IPO) are never back-filled and trailing NaNs (post-delisting) are never carried forward. It applies **no** coverage filter, so the returned panel may be ragged — a late starter keeps its leading NaNs, a delisted name keeps its trailing NaNs. It is **safe to feed straight into selection and the backtest**.
-- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` use only `prices.iloc[:formation]`. Both also skip tickers with prices on fewer than 95% of formation days (`min_coverage`), using the same rule and default as `run_backtest`. Gaps filled by `load_prices` count as prices.
-- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). It does not look at trading-window prices to decide this — a name absent during formation is excluded, and a name that is formation-eligible but delists mid-trade keeps its real prices to its last print and contributes **zero** P&L thereafter (its dead tail is NaN, never a stale carried-forward quote).
-
-**The exception:** `load_prices` fills a gap only if the ticker trades again later. If a gap extends past the end of the formation window, whether `load_prices` fills the gap on formation days therefore depends on whether the ticker later resumes trading. This can change the ticker's scores and whether it meets the 95% rule.
+- **`load_prices` leaves missing prices missing.** It fills no gaps and drops no tickers, so the panel may be ragged. A late starter keeps its leading NaNs, a delisted name its trailing NaNs. Whether a price is missing on a given date never depends on later dates. The panel is **safe to feed straight into selection and the backtest**.
+- **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` use only `prices.iloc[:formation]`. Both also skip tickers with prices on fewer than 95% of formation days (`min_coverage`), using the same rule and default as `run_backtest`. Tickers on different trading calendars lose coverage on each other's holidays. Align the calendars, or pass the same lower `min_coverage` to the selector and `run_backtest`.
+- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). A name absent during formation is excluded. On a trading day when a leg has no price, the position is kept. If the leg trades again within the window, its move across the gap is booked on that day, and the other leg's moves are booked daily. After the last day in the window on which both legs have a price, the pair earns **zero**. This leaves out any delisting loss and any later move of the other leg. Returns within a gap therefore depend on whether the leg trades again. Selection and positions do not.
 
 `load_prices(..., coverage_filter=True)` is available as an **exploration-only** convenience that returns a dense rectangular panel (dropping names below `min_coverage` over the *whole* requested window and trimming to a common window). That coverage is measured over formation **and** trading, so it uses future availability to choose the universe — **do not** pass its output into `run_backtest`. The default (`coverage_filter=False`) exists precisely so the safe path is the easy one.
 
@@ -118,9 +116,12 @@ By default, the workflow above avoids look-ahead, with one exception described b
 
 ## Results
 
-The figures and numbers below are produced by running the examples on real Yahoo
-Finance data — no values are hand-edited. Markets move, so rerunning the
-analysis at a later date will change the exact figures.
+The figures and numbers below come from running the examples on real Yahoo
+Finance data — no values are hand-edited. The scripts use fixed dates, so a rerun
+should differ only if Yahoo has revised its past prices or library versions
+differ. The figures were produced before `load_prices` stopped filling gaps and
+have not been rerun since. If the downloaded prices have no gaps, that change
+makes no difference.
 
 ### Quickstart (`examples/01_quickstart.py`)
 
@@ -157,7 +158,9 @@ picture.
 
 Distance vs cointegration over three non-overlapping 12-month formation /
 6-month trading windows on a fixed sector-diversified sample (31 names, 1510
-rows, 2017-01-03 to 2022-12-30). Distance always takes its 10 tightest pairs;
+rows, 2017-01-03 to 2022-12-30). The windows use the first 1134 rows. The
+remaining 376 rows are too few for a fourth window (378 rows) and are not used.
+Distance always takes its 10 tightest pairs;
 cointegration selects every pair below the 0.05 Engle-Granger threshold (42, 28,
 and 63 pairs across the three windows — the proper EG critical values are
 stricter than a naive residual-ADF screen, so fewer pairs qualify).
@@ -200,16 +203,18 @@ exposure per pair. The cointegration book is not dollar-neutral, so it can carry
 net market exposure. The cause of the higher volatility was not measured here.
 None of this survives contact with reality: it is a frictionless toy study (no
 transaction costs, financing, or slippage, equal weighting, a tiny fixed
-universe, and a single historical window), so the gap is illustrative rather
-than evidence that one family beats the other in general. It is exactly why the
+universe, and a single historical period). The tickers were chosen by hand, not
+taken from index membership at each formation date, so the results may carry
+survivorship bias. For these reasons, the gap is illustrative rather
+than evidence that one family beats the other in general. That is exactly why the
 flattering single-window quickstart Sharpe should not be taken at face value.
 
 ![Distance vs cointegration concatenated out-of-sample equity](docs/assets/study_equity_comparison.png)
 
 ![Out-of-sample Sharpe by window, distance vs cointegration](docs/assets/study_sharpe_by_window.png)
 
-Run them yourself (the first two will differ as new data arrives, while the
-third uses fixed seeds):
+Run them yourself (the first two download prices for fixed dates; the third uses
+fixed seeds):
 
 ```bash
 uv run python examples/01_quickstart.py
