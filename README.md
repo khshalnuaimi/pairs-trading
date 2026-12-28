@@ -100,15 +100,17 @@ for p in result.pairs:
 
 Swap `select_pairs_distance` for `engle_granger_pairs(prices, pvalue_threshold=0.05, formation=252)` to trade cointegration-selected pairs instead.
 
-### How look-ahead is avoided
+<a id="how-look-ahead-is-avoided"></a>
 
-By default, the workflow above uses only past prices to choose and trade pairs:
+### What the backtest knows at each step
 
-- **`load_prices` leaves missing prices missing.** It fills no gaps and drops no tickers, so the panel may be ragged. A late starter keeps its leading NaNs, a delisted name its trailing NaNs. Whether a price is missing on a given date never depends on later dates. The panel is **safe to feed straight into selection and the backtest**.
+The default workflow uses past prices to select pairs and set positions. **Returns during a gap can depend on later price availability.** The backtest records zero returns after the last day in the window when both stocks have a price. It can therefore miss a delisting loss.
+
+- **`load_prices` leaves missing prices missing.** It fills no gaps and drops no tickers, so the panel may be ragged. A late starter keeps its leading NaNs, a delisted name its trailing NaNs. Whether a price is missing on a given date never depends on later dates. The selectors and backtest accept this panel directly.
 - **Selection scores on the formation slice only.** Both `select_pairs_distance` and `engle_granger_pairs` use only `prices.iloc[:formation]`. Both also skip tickers with prices on fewer than 95% of formation days (`min_coverage`), using the same rule and default as `run_backtest`. Tickers on different trading calendars lose coverage on each other's holidays. Align the calendars, or pass the same lower `min_coverage` to the selector and `run_backtest`.
-- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). A name absent during formation is excluded. On a trading day when a leg has no price, the position is kept. If the leg trades again within the window, its move across the gap is booked on that day, and the other leg's moves are booked daily. After the last day in the window on which both legs have a price, the pair earns **zero**. This leaves out any delisting loss and any later move of the other leg. Returns within a gap therefore depend on whether the leg trades again. Selection and positions do not.
+- **`run_backtest` picks its tradeable universe from the formation window alone** (a ticker is eligible iff it has enough *formation-window* coverage). A name absent during formation is excluded. On a trading day when a leg has no price, the position is kept. If both prices become available together again, the backtest carries the missing price forward for valuation until it returns. It records the other leg’s moves daily during the gap. Once the last joint price has passed, the zero-return rule also excludes any subsequent move in the other leg.
 
-`load_prices(..., coverage_filter=True)` is available as an **exploration-only** convenience that returns a dense rectangular panel (dropping names below `min_coverage` over the *whole* requested window and trimming to a common window). That coverage is measured over formation **and** trading, so it uses future availability to choose the universe — **do not** pass its output into `run_backtest`. The default (`coverage_filter=False`) exists precisely so the safe path is the easy one.
+`load_prices(..., coverage_filter=True)` is available as an **exploration-only** convenience that returns a dense rectangular panel (dropping names below `min_coverage` over the *whole* requested window and trimming to a common window). That coverage is measured over formation **and** trading, so it uses future availability to choose the universe — **do not** pass its output into `run_backtest`. Use the default (`coverage_filter=False`) for backtests.
 
 ## The study
 
